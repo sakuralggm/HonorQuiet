@@ -4,7 +4,7 @@
 
 为 HONOR ZQC-P / M1050 / BIOS 1.12 编写的 Windows 11 风扇策略工具。支持读取传感器、模拟停转策略、请求停转，以及选择固件 A1～A9 预设曲线。
 
-**当前开发版本：v0.3.7，尚未发布 Release。** [下载已发布版本](https://github.com/sakuralggm/HonorQuiet/releases) · [更新记录](CHANGELOG.md)
+**当前版本：v0.3.7。** [下载 Release](https://github.com/sakuralggm/HonorQuiet/releases) · [更新记录](CHANGELOG.md)
 
 仅适用于上述已检查的机型和固件，启动硬件连接时还会核对 ACPI 表身份。其他版本可能被拒绝连接，请勿直接移除检查。风扇控制仍属实验功能，可能导致过热、死机或蓝屏；系统卡死、断电时不能保证恢复。
 
@@ -64,7 +64,7 @@ Windows PowerShell 或 PowerShell 7 均可运行，无需 Visual Studio、NuGet 
 
 开发版本可递增并推送，**每个 GitHub Release 必须由用户明确批准该版本后才发布**。推送和测试通过不会自动发布 Release。手动发布工作流要求输入与 `VERSION` 一致的版本号，并勾选已获得批准；它会重新构建、测试、打包后创建标签和 Release。
 
-v0.3.5 已获用户批准；此批准不适用于后续版本。维护约定见 [AGENTS.md](AGENTS.md)。
+v0.3.5 和 v0.3.7 均已分别获得用户批准；这些批准不适用于后续版本。维护约定见 [AGENTS.md](AGENTS.md)。
 
 ## 研究参考
 
