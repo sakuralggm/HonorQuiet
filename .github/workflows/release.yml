@@ -1,0 +1,48 @@
+name: Publish approved Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'User-approved version, without v (must match VERSION)'
+        required: true
+        type: string
+      user_approved:
+        description: 'The user explicitly approved publishing THIS version'
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: honorquiet-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: ${{ inputs.user_approved && github.ref == 'refs/heads/main' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check approved version
+        shell: pwsh
+        env:
+          APPROVED_VERSION: ${{ inputs.version }}
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $version -ne $env:APPROVED_VERSION) { throw 'Approved version does not match VERSION.' }
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Test with fake hardware
+        shell: pwsh
+        run: ./test.ps1 -WorkDirectory ./work/tests
+      - name: Build clean release package
+        shell: pwsh
+        run: ./package.ps1
+      - name: Create approved Release and upload package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:RELEASE_VERSION
+          gh release create "v$version" "dist/HonorQuiet-M1050-v$version.zip" "dist/HonorQuiet-M1050-v$version.zip.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "HonorQuiet v$version" --notes-file "releases/v$version.md"
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }

@@ -1,0 +1,14 @@
+/build/
+/dist/
+/work/
+/Sessions/
+/Backups/
+/settings.json
+*.exe
+*.exe.config
+*.pdb
+*.log
+__pycache__/
+.vs/
+bin/
+obj/

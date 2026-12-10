@@ -1,0 +1,24 @@
+name: Build and test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1
+      - name: Test with fake hardware
+        shell: pwsh
+        run: ./test.ps1 -WorkDirectory ./work/tests
+      - name: Verify clean package
+        shell: pwsh
+        run: ./package.ps1
