@@ -155,7 +155,79 @@ static class Tests {
             }
         } finally {Store.Root=originalRoot;}
     }
+    sealed class UiProbe { public int ProcessId;public bool Visible,Tray;public string WindowState; }
+    static UiProbe ReadUiProbe(string root) {try{return Store.Load<UiProbe>(Path.Combine(root,"ui-probe.json"));}catch{return null;}}
+    static Process StartSingleUi(string root,string instanceName) {
+        return Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,"--single-ui \""+root+"\" \""+instanceName+"\"") {UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden});
+    }
+    static int SingleUiWorker(string root,string instanceName) {
+        Store.Root=root;Directory.CreateDirectory(root);
+        using(var pulse=new System.Windows.Forms.Timer {Interval=50}) {
+            var life=Stopwatch.StartNew();
+            return Program.RunUi(new string[0],instanceName,delegate(MainForm form) {
+                File.AppendAllText(Path.Combine(root,"created.txt"),Process.GetCurrentProcess().Id+Environment.NewLine);
+                form.Shown+=delegate {pulse.Start();};
+                pulse.Tick+=delegate {
+                    string action=Path.Combine(root,"action.txt");
+                    if(File.Exists(action)) {
+                        string command=File.ReadAllText(action);File.Delete(action);
+                        if(command=="tray") {((CheckBox)form.Controls.Find("CloseToTray",true)[0]).Checked=true;form.Close();}
+                        if(command=="maximize")form.WindowState=FormWindowState.Maximized;
+                        if(command=="minimize")form.WindowState=FormWindowState.Minimized;
+                        if(command=="exit") {form.ExitApplication();return;}
+                    }
+                    if(life.ElapsedMilliseconds>30000) {form.ExitApplication();return;}
+                    Store.Atomic(Path.Combine(root,"ui-probe.json"),new UiProbe {ProcessId=Process.GetCurrentProcess().Id,Visible=form.Visible,Tray=form.IsInTray,WindowState=form.WindowState.ToString()});
+                };
+            });
+        }
+    }
+    static void UiSingleInstance(string root) {
+        string home=Path.Combine(root,"single-instance"),other=Path.Combine(root,"another-install");Directory.CreateDirectory(home);Directory.CreateDirectory(other);
+        string name=@"Local\HonorQuiet-Tests-"+Guid.NewGuid().ToString("N");
+        var children=new List<Process>();
+        try {
+            var primary=StartSingleUi(home,name);children.Add(primary);
+            PumpUntil(delegate{var p=ReadUiProbe(home);return p!=null&&p.Visible;},"First single-instance launch opens its main window");
+            int primaryId=primary.Id;
+            File.WriteAllText(Path.Combine(home,"action.txt"),"maximize");
+            PumpUntil(delegate{var p=ReadUiProbe(home);return p!=null&&p.WindowState=="Maximized";},"Primary test window can be maximized");
+            var duplicate=StartSingleUi(other,name);children.Add(duplicate);
+            Check(duplicate.WaitForExit(6000)&&duplicate.ExitCode==0,"Second launch activates existing instance and exits");
+            Check(!File.Exists(Path.Combine(other,"created.txt"))&&ReadUiProbe(home).ProcessId==primaryId,"Another install directory cannot create a second main form");
+            Check(ReadUiProbe(home).WindowState=="Maximized","Activating a visible window preserves maximized state");
+            File.WriteAllText(Path.Combine(home,"action.txt"),"tray");
+            PumpUntil(delegate{var p=ReadUiProbe(home);return p!=null&&p.Tray&&!p.Visible;},"Primary window hides to tray before duplicate launch");
+            duplicate=StartSingleUi(other,name);children.Add(duplicate);
+            Check(duplicate.WaitForExit(6000)&&duplicate.ExitCode==0,"Duplicate launch exits when primary is in tray");
+            PumpUntil(delegate{var p=ReadUiProbe(home);return p!=null&&p.Visible&&!p.Tray&&p.WindowState=="Maximized";},"Duplicate restores the same hidden window from tray");
+            File.WriteAllText(Path.Combine(home,"action.txt"),"minimize");
+            PumpUntil(delegate{var p=ReadUiProbe(home);return p!=null&&p.WindowState=="Minimized";},"Primary window minimizes before duplicate launch");
+            duplicate=StartSingleUi(other,name);children.Add(duplicate);
+            Check(duplicate.WaitForExit(6000)&&duplicate.ExitCode==0,"Duplicate launch exits when primary is minimized");
+            PumpUntil(delegate{var p=ReadUiProbe(home);return p!=null&&p.WindowState=="Maximized";},"Duplicate restores minimized primary to its previous state");
+            long started=primary.StartTime.ToUniversalTime().Ticks;
+            Check(!SingleInstance.WaitForPreviousUiExit(primary.Id,started,30),"Elevation handoff cannot proceed while old UI is still alive");
+            Check(SingleInstance.WaitForPreviousUiExit(primary.Id,started+1,30),"Handoff does not wait on a reused process identifier");
+            File.WriteAllText(Path.Combine(home,"action.txt"),"exit");
+            Check(primary.WaitForExit(6000)&&primary.ExitCode==0,"Primary exits through normal restore-aware shutdown path");
+            Check(SingleInstance.WaitForPreviousUiExit(primaryId,started,30),"Elevation handoff proceeds after old UI exits");
+            File.Delete(Path.Combine(home,"ui-probe.json"));
+            var restarted=StartSingleUi(home,name);children.Add(restarted);
+            PumpUntil(delegate{var p=ReadUiProbe(home);return p!=null&&p.ProcessId==restarted.Id&&p.Visible;},"UI mutex is released and app can restart after normal exit");
+            using(var hold=Mutex.OpenExisting(name)) {
+                restarted.Kill();restarted.WaitForExit(3000);File.Delete(Path.Combine(home,"ui-probe.json"));
+                restarted=StartSingleUi(home,name);children.Add(restarted);
+                PumpUntil(delegate{var p=ReadUiProbe(home);return p!=null&&p.ProcessId==restarted.Id&&p.Visible;},"Abandoned UI mutex allows restart after a crashed primary");
+                File.WriteAllText(Path.Combine(home,"action.txt"),"exit");
+                Check(restarted.WaitForExit(6000)&&restarted.ExitCode==0,"Recovered primary exits cleanly");
+            }
+        } finally {
+            foreach(var child in children) {try {if(!child.HasExited){child.Kill();child.WaitForExit(3000);}}finally{child.Dispose();}}
+        }
+    }
     [STAThread] public static int Main(string[] args) {
+        if(args.Length==3&&args[0]=="--single-ui")return SingleUiWorker(args[1],args[2]);
         if(args.Length==1 && args[0]=="--idle") { for(int i=0;i<200;i++)System.Threading.Thread.Sleep(100);return 0; }
         if(args.Length==5&&args[0]=="--fake-agent") {Store.Root=args[1];Runtime.OpenHardware=delegate{return new SharedFake(Store.Root);};return Runtime.Agent(args[2],int.Parse(args[3]),long.Parse(args[4]));}
         if(args.Length==6&&args[0]=="--guardian") {Store.Root=Directory.GetParent(Directory.GetParent(args[1]).FullName).FullName;Runtime.OpenHardware=delegate{return new SharedFake(Store.Root);};return Runtime.Guardian(args[1],int.Parse(args[2]),long.Parse(args[3]),int.Parse(args[4]),long.Parse(args[5]));}
@@ -496,6 +568,7 @@ static class Tests {
         };
         checks.Add(delegate {UiMonitoringIntegration(root);});
         checks.Add(delegate {UiTrayPreferences(root);});
+        checks.Add(delegate {UiSingleInstance(root);});
         try { foreach(var action in checks) action(); Console.WriteLine(count+" checks passed. All hardware writes used a fake backend; no OEM methods invoked."); return 0; }
         catch(Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }

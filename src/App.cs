@@ -13,6 +13,7 @@ namespace HonorQuiet {
         readonly NotifyIcon trayIcon = new NotifyIcon();
         readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
         bool exitRequested, resourcesDisposed;
+        SingleInstance singleInstance;
         FormWindowState windowStateBeforeTray = FormWindowState.Normal;
         readonly Label telemetry = new Label(), state = new Label(), backup = new Label(), parameters = new Label(), liveHeadline = new Label(), liveMode = new Label();
         readonly ToolTip tips = new ToolTip { AutoPopDelay = 15000, ShowAlways = true };
@@ -145,6 +146,7 @@ namespace HonorQuiet {
             tips.SetToolTip(manualStop, "跳过所有策略条件请求停转，不按温度、负载或停转时限恢复。请用旁边的恢复按钮结束。");
             contentViewport.Resize += delegate { SizeContent(); };
             Load += delegate { FitToWorkArea(Screen.FromControl(this).WorkingArea, true); };
+            Resize += delegate { if(WindowState!=FormWindowState.Minimized)windowStateBeforeTray=WindowState; };
             DpiChanged += delegate { BeginInvoke(new Action(delegate { FitToWorkArea(Screen.FromControl(this).WorkingArea, false); })); };
             ResumeLayout(true);
         }
@@ -161,7 +163,19 @@ namespace HonorQuiet {
         internal bool IsInTray { get { return trayIcon.Visible && !Visible; } }
         internal ContextMenuStrip TrayMenu { get { return trayMenu; } }
         internal void OpenFromTray() {
-            Show();WindowState=windowStateBeforeTray;Activate();trayIcon.Visible=false;
+            if(!Visible || WindowState==FormWindowState.Minimized) { Show();WindowState=windowStateBeforeTray; }
+            else Show();
+            Activate();trayIcon.Visible=false;
+        }
+        internal void UseSingleInstance(SingleInstance instance) { singleInstance=instance;instance.Attach(Handle); }
+        protected override void OnHandleCreated(EventArgs e) {
+            base.OnHandleCreated(e);if(singleInstance!=null)singleInstance.Attach(Handle);
+        }
+        protected override void WndProc(ref Message message) {
+            if(singleInstance!=null && message.Msg==singleInstance.ActivationMessage && message.WParam==IntPtr.Zero && message.LParam==IntPtr.Zero) {
+                if(!exitRequested && !closeRequested)OpenFromTray();return;
+            }
+            base.WndProc(ref message);
         }
         internal void ExitApplication() {
             exitRequested=true;OpenFromTray();Close();
@@ -238,7 +252,10 @@ namespace HonorQuiet {
                 if (AgentActive()) return;
                 if (!ConnectionPermission()) {
                     AddLog("以管理员身份重新打开，只连接读取数据；不会自动启用控制。");
-                    Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, "--read") { UseShellExecute = true, Verb = "runas" });
+                    using(var self=Process.GetCurrentProcess()) {
+                        string arguments="--read-after-exit "+self.Id+" "+self.StartTime.ToUniversalTime().Ticks;
+                        Process.Start(new ProcessStartInfo(self.MainModule.FileName,arguments) { UseShellExecute = true, Verb = "runas" });
+                    }
                     ExitApplication(); return;
                 }
                 invalidParameters = null; lastStatus = null; lastRecovery = null;
@@ -425,6 +442,24 @@ namespace HonorQuiet {
         }
     }
     static class Program {
+        internal static int RunUi(string[] args,string instanceName=null,Action<MainForm> configure=null) {
+            bool handoff=args.Length==3&&args[0]=="--read-after-exit";
+            if(handoff && !SingleInstance.WaitForPreviousUiExit(int.Parse(args[1]),long.Parse(args[2])))
+                throw new InvalidOperationException("旧窗口尚未退出，无法交接管理员窗口。请先退出旧窗口再重试。");
+            using(var instance=new SingleInstance(instanceName ?? SingleInstance.Name)) {
+                if(!instance.IsPrimary) {
+                    if(!instance.ActivateExisting())return 2;
+                    return 0;
+                }
+                using(var form=new MainForm()) {
+                    form.UseSingleInstance(instance);
+                    if(configure!=null)configure(form);
+                    if(handoff || (args.Length==1&&args[0]=="--read"))form.Shown+=delegate {form.Connect();};
+                    Application.Run(form);
+                }
+            }
+            return 0;
+        }
         [STAThread] static int Main(string[] args) {
             try {
                 if (args.Length == 2 && args[0] == "--gpu-snapshot") {
@@ -470,8 +505,8 @@ namespace HonorQuiet {
                     MessageBox.Show("原曲线 0xA0 已写入并回读确认。此回读仅确认编号，不保证散热行为。", "HonorQuiet 恢复"); return 0;
                 }
                 Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-                using (var form = new MainForm()) {
-                    if ((args.Length == 2 || args.Length == 3 || args.Length == 5) && args[0] == "--ui-preview") {
+                if ((args.Length == 2 || args.Length == 3 || args.Length == 5) && args[0] == "--ui-preview") {
+                    using (var form = new MainForm()) {
                         form.Show(); Application.DoEvents();
                         if (args.Length==3 && (args[2]=="manual-confirm" || args[2]=="control-confirm")) {
                             using (var dialog = new ConsentForm(args[2]=="manual-confirm")) {
@@ -486,10 +521,8 @@ namespace HonorQuiet {
                         using (var image = new Bitmap(form.Width, form.Height)) { form.DrawToBitmap(image, new Rectangle(0, 0, form.Width, form.Height)); image.Save(args[1]); }
                         return 0;
                     }
-                    if (args.Length == 1 && args[0] == "--read") form.Shown += delegate { form.Connect(); };
-                    Application.Run(form);
                 }
-                return 0;
+                return RunUi(args);
             } catch (Exception ex) { MessageBox.Show(ex.Message, "HonorQuiet", MessageBoxButtons.OK, MessageBoxIcon.Error); return 1; }
         }
     }
