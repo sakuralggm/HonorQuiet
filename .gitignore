@@ -4,6 +4,7 @@
 /Sessions/
 /Backups/
 /settings.json
+/ui-settings.json
 *.exe
 *.exe.config
 *.pdb

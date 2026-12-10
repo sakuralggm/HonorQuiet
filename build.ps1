@@ -1,5 +1,8 @@
+param([string]$OutputDirectory = (Join-Path $PSScriptRoot 'build'))
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'scripts/version.ps1')
+New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+$buildDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter *.cs | Select-Object -ExpandProperty FullName)
 $sources += $versionSource

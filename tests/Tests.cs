@@ -65,6 +65,10 @@ static class Tests {
             };
             try {
                 form.Show();form.Connect();
+                var trayOption=(CheckBox)form.Controls.Find("CloseToTray",true)[0];
+                Check(!trayOption.Checked,"Legacy settings leave close-to-tray disabled by default");
+                var header=form.Controls.Find("WindowHeader",true)[0];
+                Check(trayOption.Parent==header&&trayOption.Right>header.ClientSize.Width-20&&trayOption.Left>header.ClientSize.Width/2,"Tray option sits at the upper right of the header");
                 PumpUntil(delegate{var s=TryStatus(currentSession);return s!=null&&s.Sample!=null;},"Real agent and guardian processes begin reading fake hardware");
                 int readings=ReadCounts(Store.Root).Successful;
                 FindButton(form,"应用策略，仅模拟").PerformClick();
@@ -97,6 +101,22 @@ static class Tests {
                     Check(reader.Id==presetReaderPid&&!reader.HasExited,"Switching presets preserves sensor process");
                 }
                 PumpUntil(delegate{return !FindButton(form,"A9").UseVisualStyleBackColor;},"Read-back A9 is highlighted");
+                string policyDigest=Store.Digest(Path.Combine(Store.Root,"settings.json"));
+                trayOption.Checked=true;
+                Check(Store.Load<WindowPreferences>(Path.Combine(Store.Root,"ui-settings.json")).CloseToTray,"Tray choice is saved immediately");
+                Check(Store.Digest(Path.Combine(Store.Root,"settings.json"))==policyDigest,"Tray choice does not overwrite saved policy parameters");
+                form.WindowState=FormWindowState.Maximized;
+                int beforeTrayWrites=ReadCounts(Store.Root).Writes;
+                readings=ReadCounts(Store.Root).Successful;
+                form.Close();
+                Check(!form.IsDisposed&&form.IsInTray,"Close hides the window and preserves its form");
+                var hiddenFor=Stopwatch.StartNew();
+                PumpUntil(delegate{return hiddenFor.ElapsedMilliseconds>=5000&&ReadCounts(Store.Root).Successful>=readings+2;},"Hidden UI continues sensor sampling and heartbeat",10000);
+                Check(reader.Id==presetReaderPid&&!reader.HasExited&&Store.Fresh(currentSession,"ui-heartbeat.json",2),"Closing to tray preserves the same live worker and fresh UI heartbeat");
+                var hiddenStatus=TryStatus(currentSession);
+                Check(hiddenStatus!=null&&hiddenStatus.Armed&&hiddenStatus.Sample.Curve==0xA9&&ReadCounts(Store.Root).Writes==beforeTrayWrites,"Hiding to tray keeps A9 active without restore writes");
+                form.TrayMenu.Items["OpenWindow"].PerformClick();
+                Check(form.Visible&&!form.IsInTray&&form.WindowState==FormWindowState.Maximized,"Tray open restores the window and its maximized state");
                 FindButton(form,"停止策略，恢复默认风扇曲线").PerformClick();
                 PumpUntil(delegate{var st=TryStatus(currentSession);return st!=null&&st.Mode=="只读观察"&&st.Sample!=null&&st.Sample.Curve==0xA0&&!st.Armed;},"UI stop restores preset to A0 and clears recovery marker");
                 int presetWrites=ReadCounts(Store.Root).Writes;
@@ -105,7 +125,8 @@ static class Tests {
                     confirm.Start();FindButton(form,"停转风扇").PerformClick();confirm.Stop();
                 }
                 PumpUntil(delegate{var s=TryStatus(currentSession);return s!=null&&s.Mode=="手动停转"&&s.Sample!=null&&s.Sample.Curve==0xAC;},"Manual click confirmation selects fake stop curve before shutdown");
-                form.Close();PumpUntil(delegate{return form.IsDisposed;},"Closing UI waits for default curve verification and ends monitoring");
+                form.Close();Check(form.IsInTray&&!form.IsDisposed,"Manual stop mode can also remain active in tray");
+                form.TrayMenu.Items["ExitApplication"].PerformClick();PumpUntil(delegate{return form.IsDisposed;},"Tray exit bypasses close-to-tray and waits for default curve verification");
                 var final=TryStatus(currentSession);Check(final!=null&&final.ExitCurveVerified&&final.Mode=="已停止","Exit status confirms default curve readback before shutdown");
                 Check(File.ReadAllText(Path.Combine(Store.Root,"fake-curve.txt"))=="160"&&ReadCounts(Store.Root).Writes==presetWrites+2,"Closing actual UI restored fake AC to A0 before exit");
             } finally {
@@ -113,6 +134,26 @@ static class Tests {
                 Store.Root=originalRoot;
             }
         }
+    }
+    static void UiTrayPreferences(string root) {
+        string originalRoot=Store.Root;Store.Root=Path.Combine(root,"tray-preferences");Directory.CreateDirectory(Store.Root);
+        try {
+            using(var form=new MainForm()) {
+                form.Show();Check(!((CheckBox)form.Controls.Find("CloseToTray",true)[0]).Checked,"New installation defaults to normal close");
+                form.Close();Check(form.IsDisposed,"Unselected tray option closes a disconnected window normally");
+            }
+            Store.Atomic(Path.Combine(Store.Root,"ui-settings.json"),new WindowPreferences {CloseToTray=true});
+            using(var form=new MainForm()) {
+                form.Show();var option=(CheckBox)form.Controls.Find("CloseToTray",true)[0];Check(option.Checked,"Next launch restores saved tray preference");
+                form.Close();Check(form.IsInTray,"Saved preference sends closing window to tray");
+                form.OpenFromTray();option.Checked=false;form.Close();Check(form.IsDisposed,"Disabling preference restores normal close behavior");
+            }
+            Check(!Store.Load<WindowPreferences>(Path.Combine(Store.Root,"ui-settings.json")).CloseToTray,"Disabling tray is persisted");
+            File.WriteAllText(Path.Combine(Store.Root,"ui-settings.json"),"broken json");
+            using(var form=new MainForm()) {
+                form.Show();Check(!((CheckBox)form.Controls.Find("CloseToTray",true)[0]).Checked,"Invalid tray preference falls back to normal close");form.Close();Check(form.IsDisposed,"Invalid preference cannot strand app in tray");
+            }
+        } finally {Store.Root=originalRoot;}
     }
     [STAThread] public static int Main(string[] args) {
         if(args.Length==1 && args[0]=="--idle") { for(int i=0;i<200;i++)System.Threading.Thread.Sleep(100);return 0; }
@@ -454,6 +495,7 @@ static class Tests {
             }
         };
         checks.Add(delegate {UiMonitoringIntegration(root);});
+        checks.Add(delegate {UiTrayPreferences(root);});
         try { foreach(var action in checks) action(); Console.WriteLine(count+" checks passed. All hardware writes used a fake backend; no OEM methods invoked."); return 0; }
         catch(Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }

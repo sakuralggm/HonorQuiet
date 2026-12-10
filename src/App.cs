@@ -7,7 +7,13 @@ using System.Threading;
 using System.Windows.Forms;
 
 namespace HonorQuiet {
+    public sealed class WindowPreferences { public bool CloseToTray; }
     public sealed class MainForm : Form {
+        readonly CheckBox closeToTray = new CheckBox { Name="CloseToTray", Text="关闭窗口时最小化到托盘", AutoSize=true, Anchor=AnchorStyles.Right, Margin=new Padding(12,4,7,4) };
+        readonly NotifyIcon trayIcon = new NotifyIcon();
+        readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
+        bool exitRequested, resourcesDisposed;
+        FormWindowState windowStateBeforeTray = FormWindowState.Normal;
         readonly Label telemetry = new Label(), state = new Label(), backup = new Label(), parameters = new Label(), liveHeadline = new Label(), liveMode = new Label();
         readonly ToolTip tips = new ToolTip { AutoPopDelay = 15000, ShowAlways = true };
         readonly NumericUpDown enter = Number(0, 100, 45), leave = Number(0, 100, 55), cpu = Number(0, 100, 15);
@@ -49,7 +55,15 @@ namespace HonorQuiet {
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             for (int i=0;i<6;i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.Controls.Add(new Label { Text = "低负载安静策略", AutoSize = true, Margin=new Padding(0,0,0,8), Font = new Font(Font.FontFamily, 19, FontStyle.Bold) });
+            var header = new TableLayoutPanel { Name="WindowHeader", AutoSize=true, Dock=DockStyle.Top, ColumnCount=2, RowCount=1, Margin=new Padding(0,0,0,8) };
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            header.Controls.Add(new Label { Text = "低负载安静策略", AutoSize = true, Margin=Padding.Empty, Font = new Font(Font.FontFamily, 19, FontStyle.Bold) },0,0);
+            header.Controls.Add(closeToTray,1,0);root.Controls.Add(header);
+            trayIcon.Icon=Icon ?? SystemIcons.Application;trayIcon.Text="HonorQuiet";trayIcon.ContextMenuStrip=trayMenu;
+            trayMenu.Items.Add(new ToolStripMenuItem("打开窗口",null,delegate { OpenFromTray(); }) {Name="OpenWindow"});
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add(new ToolStripMenuItem("退出（恢复默认风扇曲线）",null,delegate { ExitApplication(); }) {Name="ExitApplication"});
+            trayIcon.DoubleClick+=delegate { OpenFromTray(); };
             var livePanel = new TableLayoutPanel { AutoSize=true, Dock = DockStyle.Top, ColumnCount = 1, RowCount = 3, Margin=new Padding(0,0,0,10), Padding = new Padding(8), BackColor = Color.FromArgb(239, 245, 251) };
             livePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             for (int i=0;i<3;i++) livePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -81,7 +95,7 @@ namespace HonorQuiet {
                 var button=Button("A"+(i+1));button.Width=60;button.Name="PresetA"+(i+1);button.Tag=curve;
                 button.Dock=DockStyle.Fill;button.Margin=new Padding(0,3,7,3);
                 button.Click+=delegate { SelectPreset(curve); };
-                tips.SetToolTip(button,"选择 A"+(i+1)+" 预设曲线；不使用上方停转策略参数。停止策略或关闭软件恢复 A0。");
+                tips.SetToolTip(button,"选择 A"+(i+1)+" 预设曲线；不使用上方停转策略参数。停止策略或退出软件恢复 A0。");
                 presetButtons[i]=button;presets.Controls.Add(button,i,0);
             }
             root.Controls.Add(presets);
@@ -103,15 +117,25 @@ namespace HonorQuiet {
             restore.Click += delegate { Restore(); };
             timer.Tick += delegate { Tick(); }; timer.Start();
             FormClosing += delegate(object sender, FormClosingEventArgs e) {
+                if(e.CloseReason==CloseReason.UserClosing && !exitRequested && !closeRequested && closeToTray.Checked) {
+                    e.Cancel=true;HideToTray();return;
+                }
+                exitRequested=true;
                 if (AgentActive()) { e.Cancel = true; monitoringRequested=false;closeRequested = true; Stop(true); }
                 else if(session!=null && (activeStatus==null || !activeStatus.ExitCurveVerified)) {
                     e.Cancel=true;
                     if(MessageBox.Show(this,"恢复默认风扇曲线尚未确认。点“重试”再次恢复后关闭；点“取消”保持软件打开并继续监测。","恢复未确认",MessageBoxButtons.RetryCancel,MessageBoxIcon.Warning)==DialogResult.Retry) {
-                        Connect(true);monitoringRequested=false;closeRequested=true;if(AgentActive())Stop(true);else closeRequested=false;
-                    } else { closeRequested=false;monitoringRequested=true;nextReconnect=DateTime.MinValue; }
+                        Connect(true);monitoringRequested=false;closeRequested=true;if(AgentActive())Stop(true);else {closeRequested=false;exitRequested=false;}
+                    } else { closeRequested=false;exitRequested=false;monitoringRequested=true;nextReconnect=DateTime.MinValue; }
                 } else monitoringRequested=false;
             };
             LoadSettings();
+            LoadWindowPreferences();
+            closeToTray.CheckedChanged+=delegate {
+                try { Store.Atomic(Path.Combine(Store.Root,"ui-settings.json"),new WindowPreferences {CloseToTray=closeToTray.Checked}); }
+                catch(Exception ex) { Error(new IOException("托盘选项未保存，下次启动仍使用原来的选择。"+ex.Message,ex)); }
+            };
+            tips.SetToolTip(closeToTray,"勾选后，点右上角关闭会隐藏到托盘，保持当前策略和传感器读取。双击托盘图标打开窗口；右键选“退出”才会恢复默认风扇曲线并结束程序。");
             foreach (var input in new[] { enter, leave, cpu, gpu, charge, stable, duration, cooldown }) input.ValueChanged += delegate {
                 edits++; invalidParameters = null;
                 parameters.Text = "参数已修改，还没应用；当前判断仍使用上次已应用的参数。"; parameters.ForeColor = Color.DarkOrange;
@@ -123,6 +147,30 @@ namespace HonorQuiet {
             Load += delegate { FitToWorkArea(Screen.FromControl(this).WorkingArea, true); };
             DpiChanged += delegate { BeginInvoke(new Action(delegate { FitToWorkArea(Screen.FromControl(this).WorkingArea, false); })); };
             ResumeLayout(true);
+        }
+        void LoadWindowPreferences() {
+            string path=Path.Combine(Store.Root,"ui-settings.json");
+            if(!File.Exists(path))return;
+            try { var saved=Store.Load<WindowPreferences>(path);closeToTray.Checked=saved!=null&&saved.CloseToTray; }
+            catch(Exception ex) { AddLog("托盘选项读取失败，关闭窗口将直接退出："+ex.Message); }
+        }
+        void HideToTray() {
+            if(Visible && WindowState!=FormWindowState.Minimized)windowStateBeforeTray=WindowState;
+            trayIcon.Visible=true;Hide();
+        }
+        internal bool IsInTray { get { return trayIcon.Visible && !Visible; } }
+        internal ContextMenuStrip TrayMenu { get { return trayMenu; } }
+        internal void OpenFromTray() {
+            Show();WindowState=windowStateBeforeTray;Activate();trayIcon.Visible=false;
+        }
+        internal void ExitApplication() {
+            exitRequested=true;OpenFromTray();Close();
+        }
+        protected override void Dispose(bool disposing) {
+            if(disposing && !resourcesDisposed) {
+                resourcesDisposed=true;timer.Stop();timer.Dispose();trayIcon.Visible=false;trayIcon.Dispose();trayMenu.Dispose();tips.Dispose();
+            }
+            base.Dispose(disposing);
         }
         int Pixels(int logical) { return (int)Math.Round(logical * DeviceDpi / 96.0); }
         void SizeContent() {
@@ -191,7 +239,7 @@ namespace HonorQuiet {
                 if (!ConnectionPermission()) {
                     AddLog("以管理员身份重新打开，只连接读取数据；不会自动启用控制。");
                     Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, "--read") { UseShellExecute = true, Verb = "runas" });
-                    Close(); return;
+                    ExitApplication(); return;
                 }
                 invalidParameters = null; lastStatus = null; lastRecovery = null;
                 monitoringRequested=true;nextReconnect=DateTime.UtcNow.AddSeconds(3);activeStatus=null;
@@ -323,6 +371,9 @@ namespace HonorQuiet {
             if(monitoringRequested&&!closeRequested&&!connected) status=new Status {Reconnecting=true,ReadingError="采样进程已退出，正在自动重连"};
             var view = StatusDisplay.Build(status, connected, fresh, recovery);
             liveHeadline.Text = view.Headline; liveMode.Text = view.ModeLine;
+            trayIcon.Text=connected&&fresh&&status!=null&&status.Sample!=null
+                ? string.Format("HonorQuiet · {0:X2} · 风扇 {1} / {2} RPM",status.Sample.Curve,status.Sample.Fan0,status.Sample.Fan1)
+                : "HonorQuiet · 暂无有效传感器读数";
             int selected = connected && fresh && status!=null && status.Sample!=null ? status.Sample.Curve : -1;
             foreach(var button in presetButtons) if(button!=null) {
                 bool active=(int)button.Tag==selected;
